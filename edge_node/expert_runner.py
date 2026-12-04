@@ -2,6 +2,7 @@ from pathlib import Path
 
 import mlx.core as mx
 import mlx.nn as nn
+from safetensors import safe_open
 
 
 EXPERT_DIR = Path(__file__).resolve().parents[1] / "model_params" / "expert_prams"
@@ -10,10 +11,14 @@ QUANTIZATION_GROUP_SIZE = 64
 
 
 class Expert:
-    def __init__(self, layer_id, expert_id, saved_weights=None):
+    def __init__(self, layer_id, expert_id, saved_weights=None, *, expert_weights=None):
 
         self.layer_id = layer_id
         self.expert_id = expert_id
+
+        if expert_weights is not None:
+            self.weights = expert_weights
+            return
 
         if saved_weights is None:
             checkpoint = EXPERT_DIR / f"layer_{layer_id}_experts.safetensors"
@@ -53,9 +58,38 @@ class Expert:
 
 class Edge_Nodes:
     def __init__(self, this_node_experts):
-        self.experts = {}
-        for layer_id, expert_ids in this_node_experts.items():
-            self.add_layer(layer_id, expert_ids)
+        self.deploy(this_node_experts)
+
+    def deploy(self, assignments):
+        experts = {}
+        for layer_id, expert_ids in assignments.items():
+            if type(layer_id) is not int or layer_id < 0:
+                raise ValueError("Layer IDs must be nonnegative integers")
+            expert_ids = tuple(dict.fromkeys(expert_ids))
+            if not expert_ids:
+                continue
+
+            checkpoint = EXPERT_DIR / f"layer_{layer_id}_experts.safetensors"
+            with safe_open(checkpoint, framework="numpy") as source:
+                projections = {
+                    name: source.get_slice(name)
+                    for name in source.keys()
+                    if name.startswith("switch_mlp.")
+                }
+                count = projections["switch_mlp.gate_proj.weight"].get_shape()[0]
+                for expert_id in expert_ids:
+                    if type(expert_id) is not int or not 0 <= expert_id < count:
+                        raise ValueError(f"Invalid expert ID {expert_id!r} for layer {layer_id}")
+                    weights = {
+                        name: mx.array(tensor[expert_id])
+                        for name, tensor in projections.items()
+                    }
+                    mx.eval(*weights.values())
+                    experts[layer_id, expert_id] = Expert(
+                        layer_id, expert_id, expert_weights=weights
+                    )
+
+        self.experts = experts
 
     def add_layer(self, layer_id, expert_ids, saved_weights=None):
         if saved_weights is None:
@@ -66,8 +100,9 @@ class Edge_Nodes:
 
     def run_routed_experts(self, layer_id, token_rows, expert_ids):
         """Run one expert per input row, preserving the routing order."""
+        deployed = self.experts
         slots = {expert_id: slot for slot, expert_id in enumerate(dict.fromkeys(expert_ids))}
-        experts = [self.experts[(layer_id, expert_id)] for expert_id in slots]
+        experts = [deployed[(layer_id, expert_id)] for expert_id in slots]
         if len(experts) == 1:
             return experts[0].use_expert(token_rows)
 
@@ -79,33 +114,7 @@ class Edge_Nodes:
         result = self._project_batch(
             nn.silu(gate) * up, experts, "down_proj", indices, row_indices
         )
-        return result.squeeze(axis=-2)
-
-    def run_experts(self, use_this_experts, inputs_by_layer):
-        outputs = {}
-        for layer_id, expert_ids in use_this_experts.items():
-            keys = [(layer_id, expert_id) for expert_id in dict.fromkeys(expert_ids)]
-            if not keys:
-                continue
-
-            hidden_states = inputs_by_layer[layer_id]
-            experts = [self.experts[key] for key in keys]
-            if len(experts) == 1:
-                outputs[keys[0]] = experts[0].use_expert(hidden_states)
-                continue
-
-            # Share the same token rows across the expert batch.
-            x = hidden_states.reshape(-1, hidden_states.shape[-1])
-            expert_indices = mx.arange(len(experts), dtype=mx.uint32)
-            gate = self._project_batch(x, experts, "gate_proj", expert_indices)
-            up = self._project_batch(x, experts, "up_proj", expert_indices)
-            result = self._project_batch(
-                nn.silu(gate) * up, experts, "down_proj", expert_indices,
-                lhs_indices=expert_indices,
-            )
-            result = result.reshape(len(experts), *hidden_states.shape)
-            outputs.update((key, result[index]) for index, key in enumerate(keys))
-        return outputs
+        return result.squeeze(axis=-2)    
 
     @staticmethod
     def _project_batch(x, experts, projection, rhs_indices, lhs_indices=None):

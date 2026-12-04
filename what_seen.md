@@ -1,0 +1,1 @@
+first the problem is that even when there is no container and there is just the simple split of the model on different files the model still is slower than the original model but its speed is acceptable 
