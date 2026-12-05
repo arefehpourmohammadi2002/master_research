@@ -7,8 +7,10 @@ import mlx.core as mx
 
 if __package__:
     from .expert_runner import Edge_Nodes
+    from .release_weights import ReleaseDownloadError, ReleaseWeights
 else:
     from expert_runner import Edge_Nodes
+    from release_weights import ReleaseDownloadError, ReleaseWeights
 
 
 # Three projections per route, with one multiply and one add per weight.
@@ -31,7 +33,8 @@ class Server(BaseHTTPRequestHandler):
                 if not isinstance(data, dict):
                     raise ValueError("Expected a dictionary of expert assignments")
                 assignments = {int(layer_id): ids for layer_id, ids in data.items()}
-                node.deploy(assignments)
+                source = getattr(self.server, "checkpoint_source", None)
+                node.deploy(assignments, checkpoint_source=source)
                 self.reply(200, {"deployed_experts": len(node.experts)})
             elif command == "use":
                 if not node.experts:
@@ -63,6 +66,8 @@ class Server(BaseHTTPRequestHandler):
                 self.reply(200, {"outputs": outputs.tolist()})
             else:
                 self.reply(400, {"error": "Expected deploy or use"})
+        except ReleaseDownloadError as exc:
+            self.reply(502, {"error": str(exc)})
         except (ValueError, TypeError, KeyError, FileNotFoundError) as exc:
             self.reply(400, {"error": str(exc)})
 
@@ -79,6 +84,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--release", default=os.environ.get("EDGE_RELEASE", "weights-v1"))
     args = parser.parse_args()
     try:
         max_flops = int(os.environ.get("EDGE_MAX_FLOPS", DEFAULT_MAX_FLOPS))
@@ -89,6 +95,9 @@ def main():
 
     with HTTPServer((args.bind, args.port), Server) as server:
         server.edge_node = Edge_Nodes({})
+        server.checkpoint_source = ReleaseWeights(
+            args.release, os.environ.get("EDGE_GITHUB_TOKEN")
+        ).checkpoint
         server.max_estimated_flops = max_flops
         print(f"Listening on http://{args.bind}:{server.server_port}", flush=True)
         server.serve_forever()
