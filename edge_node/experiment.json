@@ -1,0 +1,20 @@
+{
+  "seed": 42,
+  "image": "edge-worker:vulkan",
+  "gpu_device_choices": [null, "/dev/dri/renderD128"],
+  "publish_ip": "192.168.64.4",
+  "registry_url": "http://192.168.64.1:8765/nodes",
+  "max_nodes": 4,
+  "duration_seconds": 300,
+  "arrival_seconds": [5, 15],
+  "lifetime_seconds": [120, 600],
+  "startup_timeout_seconds": 180,
+  "release": "weights-v1",
+  "max_estimated_flops_choices": [20000000, 40000000, 60000000],
+  "bandwidth_mbps_choices": [10, 50, 100],
+  "profiles": [
+    {"name": "small", "weight": 50, "cpus": 0.5, "memory_mib": 1024},
+    {"name": "medium", "weight": 35, "cpus": 1.0, "memory_mib": 1536},
+    {"name": "large", "weight": 15, "cpus": 2.0, "memory_mib": 2048}
+  ]
+}

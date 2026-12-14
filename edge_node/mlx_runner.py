@@ -6,7 +6,11 @@ import mlx.nn as nn
 from safetensors import safe_open
 
 
-EXPERT_DIR = Path(__file__).resolve().parents[1] / "model_params" / "expert_prams"
+PROJECT_DIR = Path(__file__).resolve().parents[1]
+EXPERT_DIR = PROJECT_DIR / "base_station" / "model_params" / "expert_prams"
+if not EXPERT_DIR.is_dir():
+    # Worker containers mount checkpoints directly under /app/model_params.
+    EXPERT_DIR = PROJECT_DIR / "model_params" / "expert_prams"
 QUANTIZATION_BITS = 4
 QUANTIZATION_GROUP_SIZE = 64
 
@@ -38,24 +42,6 @@ class Expert:
             if name.startswith("switch_mlp.")
         }
 
-    def use_expert(self, input):
-        """Apply this expert to hidden states along their last dimension."""
-        gate = self.project(input, "gate_proj")
-        up = self.project(input, "up_proj")
-        return self.project(nn.silu(gate) * up, "down_proj")
-
-    def project(self, hidden_states, projection):
-        prefix = f"switch_mlp.{projection}."
-        return mx.quantized_matmul(
-            hidden_states,
-            self.weights[prefix + "weight"],
-            self.weights[prefix + "scales"],
-            self.weights[prefix + "biases"],
-            transpose=True,
-            group_size=QUANTIZATION_GROUP_SIZE,
-            bits=QUANTIZATION_BITS,
-        )
-
 
 class Edge_Nodes:
     def __init__(self, this_node_experts):
@@ -74,7 +60,7 @@ class Edge_Nodes:
 
             checkpoint = EXPERT_DIR / f"layer_{layer_id}_experts.safetensors"
             checkpoint_file = (
-                checkpoint_source(checkpoint.name) if checkpoint_source else nullcontext(checkpoint)
+                checkpoint_source(checkpoint.name, expert_ids) if checkpoint_source else nullcontext(checkpoint)
             )
             with checkpoint_file as path, safe_open(path, framework="numpy") as source:
                 projections = {
@@ -87,15 +73,19 @@ class Edge_Nodes:
                     if expert_id >= count:
                         raise ValueError(f"Invalid expert ID {expert_id!r} for layer {layer_id}")
                     weights = {
-                        name: mx.array(tensor[expert_id])
+                        name: tensor[expert_id]
                         for name, tensor in projections.items()
                     }
-                    mx.eval(*weights.values())
-                    experts[layer_id, expert_id] = Expert(
-                        layer_id, expert_id, expert_weights=weights
+                    experts[layer_id, expert_id] = self._create_deployed_expert(
+                        layer_id, expert_id, weights
                     )
 
         self.experts = experts
+
+    def _create_deployed_expert(self, layer_id, expert_id, weights):
+        arrays = {name: mx.array(weight) for name, weight in weights.items()}
+        mx.eval(*arrays.values())
+        return Expert(layer_id, expert_id, expert_weights=arrays)
 
     def add_layer(self, layer_id, expert_ids, saved_weights=None):
         if saved_weights is None:
@@ -110,7 +100,10 @@ class Edge_Nodes:
         slots = {expert_id: slot for slot, expert_id in enumerate(dict.fromkeys(expert_ids))}
         experts = [deployed[(layer_id, expert_id)] for expert_id in slots]
         if len(experts) == 1:
-            return experts[0].use_expert(token_rows)
+            weights = experts[0].weights
+            gate = self._project_single(token_rows, weights, "gate_proj")
+            up = self._project_single(token_rows, weights, "up_proj")
+            return self._project_single(nn.silu(gate) * up, weights, "down_proj")
 
         indices = mx.array([slots[expert_id] for expert_id in expert_ids], dtype=mx.uint32)
         row_indices = mx.arange(len(expert_ids), dtype=mx.uint32)
@@ -120,7 +113,20 @@ class Edge_Nodes:
         result = self._project_batch(
             nn.silu(gate) * up, experts, "down_proj", indices, row_indices
         )
-        return result.squeeze(axis=-2)    
+        return result.squeeze(axis=-2)
+
+    @staticmethod
+    def _project_single(hidden_states, weights, projection):
+        prefix = f"switch_mlp.{projection}."
+        return mx.quantized_matmul(
+            hidden_states,
+            weights[prefix + "weight"],
+            weights[prefix + "scales"],
+            weights[prefix + "biases"],
+            transpose=True,
+            group_size=QUANTIZATION_GROUP_SIZE,
+            bits=QUANTIZATION_BITS,
+        )
 
     @staticmethod
     def _project_batch(x, experts, projection, rhs_indices, lhs_indices=None):

@@ -5,12 +5,14 @@ import mlx.nn as nn
 from huggingface_hub import hf_hub_download
 from mlx_lm.models.qwen2_moe import Attention, ModelArgs
 from mlx_lm.models.base import create_attention_mask
+from mlx_lm.models.cache import KVCache
 from transformers import AutoTokenizer
-from whole_model import AssignerDispatcher
+from base_station.dispatcher.dispatcher import ExpertDispatcher
+from base_station.model.shared_experts import SharedExperts
 
 
 class NonExpertParts:
-    def __init__(self, num_layers=24, num_edge_nodes=1):
+    def __init__(self, num_layers=24):
         config_path = Path(hf_hub_download(repo_id="mlx-community/Qwen1.5-MoE-A2.7B-4bit",filename="config.json"))
         config = json.loads(config_path.read_text(encoding="utf-8"))
 
@@ -23,9 +25,9 @@ class NonExpertParts:
         self.create_output_layers()
 
         self.num_layers = num_layers
-        self.dispatcher = AssignerDispatcher(
-            self.args, num_layers, self.quantization, num_edge_nodes
-        )
+        self.reset_cache()
+        self.dispatcher = ExpertDispatcher(self.args)
+        self.shared_experts = SharedExperts(self.args, num_layers, self.quantization)
         for layer in range(self.num_layers):
             setattr(self, f"attention_{layer}", self.creating_attention_part(layer))
 
@@ -142,25 +144,29 @@ class NonExpertParts:
             ]
             self.lm_head.load_weights(head_weights, strict=True)
 
+    def reset_cache(self):
+        """Start a fresh sequence with an empty cache for each layer."""
+        self._cache = [KVCache() for _ in range(self.num_layers)]
 
+    def next_token_logits(self, token_ids):
+        """Process fresh tokens and update this sequence's layer caches."""
+        x = self.embed_tokens(mx.array([token_ids]))
+        mask = create_attention_mask(x, self._cache[0] if self._cache else None)
 
-def next_token_logits(model, token_ids, cache=None):
-    """Return logits after processing fresh tokens and updating the layer caches."""
-    x = model.embed_tokens(mx.array([token_ids]))
-    mask = create_attention_mask(x, cache[0] if cache is not None else None)
+        for layer, layer_cache in enumerate(self._cache):
+            attention = getattr(self, f"attention_{layer}")
+            input_norm = getattr(self, f"input_layernorm_{layer}")
+            x = x + attention(input_norm(x), mask, layer_cache)
+            post_attention_norm = getattr(self, f"post_attention_layernorm_{layer}")
+            hidden_states = post_attention_norm(x)
+            gate = getattr(self, f"gate_{layer}")
+            shared_gate = getattr(self, f"shared_gate_{layer}")
+            shared_output = self.shared_experts.output(
+                hidden_states, layer, shared_gate(hidden_states)
+            )
+            routed_output = self.dispatcher.routed_output(hidden_states, layer, gate(hidden_states))
+            expert_output = shared_output if routed_output is None else shared_output + routed_output
+            x = x + expert_output
 
-    for layer in range(model.num_layers):
-        attention = getattr(model, f"attention_{layer}")
-        input_norm = getattr(model, f"input_layernorm_{layer}")
-        layer_cache = cache[layer] if cache is not None else None
-        x = x + attention(input_norm(x), mask, layer_cache)
-        post_attention_norm = getattr(model, f"post_attention_layernorm_{layer}")
-        hidden_states = post_attention_norm(x)
-        gate = getattr(model, f"gate_{layer}")
-        shared_gate = getattr(model, f"shared_gate_{layer}")
-        x = x + model.dispatcher.expert_output(
-            hidden_states, layer, gate(hidden_states), shared_gate(hidden_states)
-        )
-
-    last_hidden_state = model.final_norm(x[:, -1:, :])
-    return model.lm_head(last_hidden_state)[0, 0]
+        last_hidden_state = self.final_norm(x[:, -1:, :])
+        return self.lm_head(last_hidden_state)[0, 0]

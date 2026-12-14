@@ -4,8 +4,9 @@ from mlx_lm import load
 from mlx.utils import tree_flatten
 from pathlib import Path
 
-main_folder = "model_params"
-folder = Path(f"{main_folder}/expert_prams")
+base_station_dir = Path(__file__).resolve().parents[1]
+main_folder = base_station_dir / "model_params"
+folder = main_folder / "expert_prams"
 print("About to create:", folder.resolve())
 folder.mkdir(parents=True, exist_ok=True)
 print("Exists after mkdir:", folder.exists())
@@ -15,7 +16,7 @@ model, tokenizer = load(model_name)
 
 model_num_layers = 24
 
-with open("model_info.txt", "w", encoding="utf-8") as f:
+with (base_station_dir.parent / "model_info.txt").open("w", encoding="utf-8") as f:
     print(model, file=f)
 
 ### seprating expert parameters 
@@ -27,7 +28,7 @@ def expert_pram():
         "switch_mlp": moe.switch_mlp.parameters(),       
         "shared_expert": moe.shared_expert.parameters(), 
         }))
-        mx.save_safetensors(f"{main_folder}/expert_prams/layer_{layer_id}_experts.safetensors", expert_parameters)
+        mx.save_safetensors(str(folder / f"layer_{layer_id}_experts.safetensors"), expert_parameters)
         layer_id += 1
 
 ### seprating non-expert parameters 
