@@ -7,7 +7,7 @@ from safetensors import safe_open
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
-EXPERT_DIR = PROJECT_DIR / "base_station" / "model_params" / "expert_prams"
+EXPERT_DIR = PROJECT_DIR / "base_station" / "model_params" / "chat" / "expert_prams"
 if not EXPERT_DIR.is_dir():
     # Worker containers mount checkpoints directly under /app/model_params.
     EXPERT_DIR = PROJECT_DIR / "model_params" / "expert_prams"

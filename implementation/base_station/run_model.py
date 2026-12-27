@@ -1,8 +1,8 @@
 import argparse
 from threading import Thread
 
-from base_station.edge_connection.edge_registry import create_registry, registry_server_runner
-from base_station.runner import add_model_arguments, run_prompt_loop
+from .edge_connection.edge_registry import create_registry, registry_server_runner
+from .runner import add_model_arguments, run_prompt_loop
 
 
 def main():

@@ -32,6 +32,14 @@ def start_worker(config, name, profile, gpu_device, bandwidth, max_flops):
     ]
     if gpu_device:
         command.extend(["--device", f"{gpu_device}:{gpu_device}:rw"])
+    if checkpoint_dir := config.get("checkpoint_dir"):
+        source = Path(checkpoint_dir).resolve()
+        if not source.is_dir():
+            raise ValueError(f"Checkpoint directory not found: {source}")
+        command.extend([
+            "--mount", f"type=bind,source={source},target=/app/model_params/expert_prams,readonly",
+            "--env", "EDGE_LOCAL_CHECKPOINTS=1",
+        ])
     subprocess.run([*command, config["image"]], check=True)
     return url
 

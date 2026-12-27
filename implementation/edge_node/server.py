@@ -99,7 +99,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--release", default=os.environ.get("EDGE_RELEASE", "weights-v1"))
+    parser.add_argument("--release", default=os.environ.get("EDGE_RELEASE", "weights-chat-v1"))
     args = parser.parse_args()
 
     runner = create_runner()

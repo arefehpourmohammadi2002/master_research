@@ -1,6 +1,6 @@
 import mlx.core as mx
 
-from base_station.base_station_client import run_worker_batches
+from ...base_station_client import run_worker_batches
 
 
 class BasicDispatcher:

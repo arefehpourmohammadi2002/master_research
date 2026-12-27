@@ -7,19 +7,27 @@ from mlx_lm.models.qwen2_moe import Attention, ModelArgs
 from mlx_lm.models.base import create_attention_mask
 from mlx_lm.models.cache import KVCache
 from transformers import AutoTokenizer
-from base_station.dispatcher.dispatcher import ExpertDispatcher
-from base_station.model.shared_experts import SharedExperts
+from ..dispatcher.dispatcher import ExpertDispatcher
+from .chat_checkpoint import CHECKPOINT_DIR, MODEL_ID
+from .shared_experts import SharedExperts
 
 
 class NonExpertParts:
     def __init__(self, num_layers=24):
-        config_path = Path(hf_hub_download(repo_id="mlx-community/Qwen1.5-MoE-A2.7B-4bit",filename="config.json"))
+        params_path = CHECKPOINT_DIR / "non_expert_parameters.safetensors"
+        if not params_path.is_file():
+            raise FileNotFoundError(
+                f"Chat weights missing at {params_path}. Run "
+                "python -m implementation.base_station.preprocessing.splitting_model first."
+            )
+        config_path = Path(hf_hub_download(repo_id=MODEL_ID, filename="config.json"))
         config = json.loads(config_path.read_text(encoding="utf-8"))
 
         self.args = ModelArgs.from_dict(config)
         self.quantization = config["quantization"]
-        params_path = Path(__file__).resolve().parents[1] / "model_params" / "non_expert_parameters.safetensors"
         self.saved_params = mx.load(str(params_path))
+        eos = config["eos_token_id"]
+        self.stop_token_ids = {eos} if isinstance(eos, int) else set(eos)
 
         self.create_embedder()
         self.create_output_layers()
@@ -97,9 +105,7 @@ class NonExpertParts:
 
     def create_embedder(self):
 
-        self.tokenizer = AutoTokenizer.from_pretrained(
-            "mlx-community/Qwen1.5-MoE-A2.7B-4bit"
-        )
+        self.tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
 
         self.embed_tokens = nn.Embedding(self.args.vocab_size, self.args.hidden_size)
         prefix = "model.embed_tokens."

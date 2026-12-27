@@ -6,8 +6,8 @@ import json
 import math
 from urllib.parse import urlsplit
 
-from base_station.assigner.assigner import ExpertAssigner
-from base_station.edge_connection.edge_device_class import EdgeDeviceClass
+from ..assigner.assigner import ExpertAssigner
+from .edge_device_class import EdgeDeviceClass
 
 
 class RegistryHandler(BaseHTTPRequestHandler):
@@ -45,6 +45,9 @@ class RegistryHandler(BaseHTTPRequestHandler):
             ram = data.get("ram", data.get("memory_mib"))
             gpu = data.get("gpu", data.get("adapter"))
             bandwidth = data.get("bandwidth", data.get("bandwidth_mbps"))
+            max_flops = data.get("max_estimated_flops")
+            if max_flops is not None and (type(max_flops) is not int or max_flops < 0):
+                raise ValueError("max_estimated_flops must be a nonnegative integer")
             if type(cpu) not in (int, float) or not math.isfinite(cpu) or cpu <= 0:
                 raise ValueError("CPU must be a finite positive number")
             if type(ram) is not int or ram <= 0:
@@ -57,7 +60,8 @@ class RegistryHandler(BaseHTTPRequestHandler):
             self._reply(400, {"error": str(exc)})
             return
 
-        device = EdgeDeviceClass(cpu, ram, bandwidth, gpu, id=None, url=url)
+        device = EdgeDeviceClass(cpu, ram, bandwidth, gpu, id=None, url=url,
+                                 max_estimated_flops=max_flops)
         self.server.assigner.new_node(device)
         self._reply(200, {"status": "registered", "node_id": device.id})
 

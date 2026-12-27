@@ -9,7 +9,7 @@
   "arrival_seconds": [5, 15],
   "lifetime_seconds": [120, 600],
   "startup_timeout_seconds": 180,
-  "release": "weights-v1",
+  "release": "weights-chat-v1",
   "max_estimated_flops_choices": [20000000, 40000000, 60000000],
   "bandwidth_mbps_choices": [10, 50, 100],
   "profiles": [

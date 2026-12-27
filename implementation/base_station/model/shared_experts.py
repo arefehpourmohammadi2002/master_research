@@ -1,11 +1,9 @@
-from pathlib import Path
-
 import mlx.core as mx
 import mlx.nn as nn
 from mlx_lm.models.qwen2_moe import MLP
 from safetensors import safe_open
 
-EXPERT_DIR = Path(__file__).resolve().parents[1] / "model_params" / "expert_prams"
+from .chat_checkpoint import CHECKPOINT_DIR
 
 
 class SharedExperts:
@@ -15,7 +13,7 @@ class SharedExperts:
         self.experts = {}
         prefix = "shared_expert."
         for layer in range(num_layers):
-            checkpoint = EXPERT_DIR / f"layer_{layer}_experts.safetensors"
+            checkpoint = CHECKPOINT_DIR / "expert_prams" / f"layer_{layer}_experts.safetensors"
             with safe_open(checkpoint, framework="numpy") as source:
                 weights = {
                     name.removeprefix(prefix): mx.array(source.get_tensor(name))
